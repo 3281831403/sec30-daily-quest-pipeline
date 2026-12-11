@@ -1,13 +1,15 @@
 """Bounded store for assembled claim lists.
 
-Keys are the triple a caller asks with.  When a new key arrives at a full store
-the least recently used resident leaves: a sweep walks one player at a
-time, so the question just asked is the one most likely to come back before the
-sweep moves on.
+Keys are the full question triple ``(player, min_reward, want)`` -- the bound
+is part of the question, so two questions that share a player and a take but
+differ in the reward floor never share a cached answer.  When a new key arrives
+at a full store the least recently used resident leaves.
 
-A stored list is never handed out by reference.  Every fetch returns fresh
-dicts, which keeps a caller that edits its result from poisoning the next
-answer, and the store itself never holds a list a caller still owns.
+A stored list is never handed out by reference and the store never keeps a
+list the caller still owns: both :meth:`store` and :meth:`fetch` move deep
+copies.  Every fetch therefore returns fresh dicts and a caller that clears,
+appends to or edits its result cannot poison the next answer for the same
+question or any other one.
 """
 
 from __future__ import annotations
@@ -17,7 +19,7 @@ from copy import deepcopy
 
 
 class Cache:
-    """A small key/value store with a resident cap."""
+    """A small key/value store with a resident cap (``0`` keeps nothing)."""
 
     def __init__(self, capacity=8):
         self.capacity = max(0, int(capacity))
@@ -29,14 +31,20 @@ class Cache:
         if key in self._data:
             self.hits += 1
             self._data.move_to_end(key)
-            return self._data[key]
+            return deepcopy(self._data[key])
         self.misses += 1
         return None
 
     def store(self, key, hits):
-        if key not in self._data and len(self._data) > self.capacity:
+        if self.capacity <= 0:
+            return
+        if key in self._data:
+            self._data[key] = deepcopy(hits)
+            self._data.move_to_end(key)
+            return
+        while len(self._data) >= self.capacity:
             self._data.popitem(last=False)
-        self._data[key] = hits
+        self._data[key] = deepcopy(hits)
 
     def stats(self):
         return {"hits": self.hits, "misses": self.misses, "size": len(self._data)}
